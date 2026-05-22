@@ -23,12 +23,30 @@ import Billing from "./pages/Billing";
 import AdminBilling from "./pages/AdminBilling";
 import PromoCodeManagement from "./pages/PromoCodeManagement";
 import Pricing from "./pages/Pricing";
+import Signup from "./pages/Signup";
+import Login from "./pages/Login";
+import ForgotPassword from "./pages/ForgotPassword";
+import ResetPassword from "./pages/ResetPassword";
+import VerifyEmail from "./pages/VerifyEmail";
+import HowTo from "./pages/HowTo";
+import AdminFeedback from "./pages/AdminFeedback";
+import AccountFeedback from "./pages/AccountFeedback";
+import SequenceEdit from "./pages/SequenceEdit";
+import AuthDebug from "./pages/AuthDebug";
+import Announcements from "./pages/admin/Announcements";
 
 function Router() {
   // make sure to consider if you need authentication for certain routes
   return (
     <Switch>
+      <Route path="/signup" component={Signup} />
+      <Route path="/login" component={Login} />
+      <Route path="/forgot-password" component={ForgotPassword} />
+      <Route path="/reset-password" component={ResetPassword} />
+      <Route path="/verify-email" component={VerifyEmail} />
+      <Route path="/auth-debug" component={AuthDebug} />
       <Route path={"/"} component={Home} />
+      <Route path={"/how-to"} component={HowTo} />
       <Route path={"/pricing"} component={Pricing} />
       <Route path={"/dashboard"} component={Dashboard} />
       <Route path={"/discover"} component={Discover} />
@@ -37,16 +55,17 @@ function Router() {
       <Route path={"/conversations"} component={Conversations} />
       <Route path="/conversation/:id" component={ConversationDetail} />
       <Route path={"/sequences"} component={Sequences} />
+      <Route path="/sequence/:id" component={SequenceEdit} />
       <Route path={"/analytics"} component={Analytics} />
       <Route path={"/email-engagement"} component={EmailEngagement} />
       <Route path={"/reengagement"} component={Reengagement} />
       <Route path={"/admin"} component={AdminDashboard} />
-      <Route path={"/users"} component={UserManagement} />
-      <Route path={"/account"} component={Account} />
+      <Route path={"/users"} component={UserManagement} />      <Route path={"/account"} component={Account} />
+      <Route path={"/account/feedback"} component={AccountFeedback} />
       <Route path={"/billing"} component={Billing} />
-      <Route path={"/admin/billing"} component={AdminBilling} />
-      <Route path={"/admin/promo-codes"} component={PromoCodeManagement} />
-      <Route path={"/404"} component={NotFound} />
+      <Route path={"/admin/billing"} component={AdminBilling} />      <Route path={"/admin/promo-codes"} component={PromoCodeManagement} />
+      <Route path={"/admin/feedback"} component={AdminFeedback} />
+      <Route path={"/admin/announcements"} component={Announcements} />      <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />
     </Switch>

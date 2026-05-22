@@ -11,11 +11,18 @@ export const users = mysqlTable("users", {
    * Use this for relations between tables.
    */
   id: int("id").autoincrement().primaryKey(),
-  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. */
-  openId: varchar("openId", { length: 64 }).notNull().unique(),
+  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. Null for email/password users. */
+  openId: varchar("openId", { length: 64 }),
   name: text("name"),
-  email: varchar("email", { length: 320 }),
+  email: varchar("email", { length: 320 }).unique(),
   loginMethod: varchar("loginMethod", { length: 64 }),
+  passwordHash: varchar("passwordHash", { length: 255 }),
+  // Password reset
+  passwordResetToken: varchar("passwordResetToken", { length: 255 }),
+  passwordResetExpires: timestamp("passwordResetExpires"),
+  // Email verification
+  emailVerified: int("emailVerified").default(0).notNull(), // 0 = not verified, 1 = verified
+  emailVerificationToken: varchar("emailVerificationToken", { length: 255 }),
   role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
   // Profile fields
   bio: text("bio"),
@@ -72,6 +79,7 @@ export const leads = mysqlTable("leads", {
   score: int("score").default(0), // Lead scoring 0-100
   notes: text("notes"),
   tags: text("tags"), // JSON array of tags
+  welcomeEmailSent: int("welcomeEmailSent").default(0).notNull(), // 0 = not sent, 1 = sent
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
@@ -249,7 +257,7 @@ export const emailSequences = mysqlTable("emailSequences", {
   name: varchar("name", { length: 255 }).notNull(),
   description: text("description"),
   isActive: int("isActive").default(1), // 1 = active, 0 = paused
-  triggerType: mysqlEnum("triggerType", ["manual", "status_change", "time_based"]).default("manual"),
+  triggerType: mysqlEnum("triggerType", ["manual", "status_change", "time_based", "signup"]).default("manual"),
   triggerCondition: text("triggerCondition"), // JSON: {status: "new"} or {days_after_creation: 1}
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -415,3 +423,41 @@ export const subscriptionPlans = mysqlTable("subscriptionPlans", {
 
 export type SubscriptionPlan = typeof subscriptionPlans.$inferSelect;
 export type InsertSubscriptionPlan = typeof subscriptionPlans.$inferInsert;
+
+/**
+ * Feedback table - stores user bug reports and enhancement ideas
+ */
+export const feedback = mysqlTable("feedback", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull(), // Foreign key to users table
+  type: mysqlEnum("type", ["bug", "enhancement"]).notNull(),
+  title: varchar("title", { length: 255 }).notNull(),
+  description: text("description").notNull(),
+  status: mysqlEnum("status", ["submitted", "in_review", "planned", "in_progress", "completed", "rejected"]).default("submitted").notNull(),
+  adminResponse: text("adminResponse"), // Admin's response to the feedback
+  readByAdmin: int("readByAdmin").default(0).notNull(), // 0 = unread, 1 = read
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Feedback = typeof feedback.$inferSelect;
+export type InsertFeedback = typeof feedback.$inferInsert;
+
+/**
+ * Announcements table - stores homepage announcements and feature updates
+ */
+export const announcements = mysqlTable("announcements", {
+  id: int("id").autoincrement().primaryKey(),
+  title: varchar("title", { length: 255 }).notNull(),
+  message: text("message").notNull(),
+  type: mysqlEnum("type", ["info", "warning", "success", "promotion"]).default("info").notNull(),
+  isActive: int("isActive").default(1).notNull(), // 1 = active, 0 = inactive
+  startDate: timestamp("startDate"),
+  endDate: timestamp("endDate"),
+  createdBy: int("createdBy").notNull(), // User ID of admin who created it
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Announcement = typeof announcements.$inferSelect;
+export type InsertAnnouncement = typeof announcements.$inferInsert;

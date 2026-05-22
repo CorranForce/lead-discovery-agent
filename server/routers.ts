@@ -11,6 +11,149 @@ export const appRouter = router({
   system: systemRouter,
   auth: router({
     me: publicProcedure.query(opts => opts.ctx.user),
+    
+    signup: publicProcedure
+      .input(z.object({
+        email: z.string().email(),
+        password: z.string().min(8),
+        name: z.string().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const { hashPassword, validatePasswordStrength, validateEmail } = await import("./_core/password");
+        const { getUserByEmail } = await import("./db");
+        const { getDb } = await import("./db");
+        const { users } = await import("../drizzle/schema");
+        const jwt = await import("jsonwebtoken");
+        const { ENV } = await import("./_core/env");
+        
+        // Validate email
+        const emailValidation = validateEmail(input.email);
+        if (!emailValidation.isValid) {
+          throw new Error(emailValidation.error);
+        }
+        
+        // Validate password strength
+        const passwordValidation = validatePasswordStrength(input.password);
+        if (!passwordValidation.isValid) {
+          throw new Error(passwordValidation.error);
+        }
+        
+        // Check if user already exists
+        const existingUser = await getUserByEmail(input.email);
+        if (existingUser) {
+          throw new Error("An account with this email already exists");
+        }
+        
+        // Hash password
+        const passwordHash = await hashPassword(input.password);
+        
+        // Create user
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
+        
+        const result = await db.insert(users).values({
+          email: input.email,
+          passwordHash,
+          name: input.name || null,
+          loginMethod: "email",
+          role: "user",
+        });
+        
+        const userId = Number(result[0].insertId);
+        
+        // Get the created user
+        const { getUserById } = await import("./db");
+        const user = await getUserById(userId);
+        if (!user) throw new Error("Failed to create user");
+        
+        // Send email verification
+        const { createEmailVerificationToken } = await import("./services/emailVerification");
+        await createEmailVerificationToken(user.id, user.email!, user.name || undefined);
+        
+        // Create session token
+        const token = jwt.default.sign(
+          { userId: user.id, email: user.email },
+          ENV.jwtSecret,
+          { expiresIn: "30d" }
+        );
+        
+        // Set session cookie
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        ctx.res.cookie(COOKIE_NAME, token, cookieOptions);
+        
+        return {
+          success: true,
+          user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+          },
+          message: "Account created! Please check your email to verify your address.",
+        };
+      }),
+    
+    login: publicProcedure
+      .input(z.object({
+        email: z.string().email(),
+        password: z.string(),
+        rememberMe: z.boolean().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const { verifyPassword } = await import("./_core/password");
+        const { getUserByEmail } = await import("./db");
+        const jwt = await import("jsonwebtoken");
+        const { ENV } = await import("./_core/env");
+        
+        // Get user by email
+        const user = await getUserByEmail(input.email);
+        if (!user || !user.passwordHash) {
+          throw new Error("Invalid email or password");
+        }
+        
+        // Verify password
+        const isValid = await verifyPassword(input.password, user.passwordHash);
+        if (!isValid) {
+          throw new Error("Invalid email or password");
+        }
+        
+        // Create session token with configurable expiry
+        // Default: 24 hours, Remember me: 30 days
+        const expiresIn = input.rememberMe ? "30d" : "24h";
+        const token = jwt.default.sign(
+          { userId: user.id, email: user.email },
+          ENV.jwtSecret,
+          { expiresIn }
+        );
+        
+        // Set session cookie with matching expiry
+        const cookieOptions = getSessionCookieOptions(ctx.req);
+        const maxAge = input.rememberMe 
+          ? 30 * 24 * 60 * 60 * 1000  // 30 days in milliseconds
+          : 24 * 60 * 60 * 1000;       // 24 hours in milliseconds
+        ctx.res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge });
+        
+        // Update last signed in
+        const { getDb } = await import("./db");
+        const { users } = await import("../drizzle/schema");
+        const { eq } = await import("drizzle-orm");
+        
+        const db = await getDb();
+        if (db) {
+          await db.update(users)
+            .set({ lastSignedIn: new Date() })
+            .where(eq(users.id, user.id));
+        }
+        
+        return {
+          success: true,
+          user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+          },
+        };
+      }),
+    
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -18,13 +161,110 @@ export const appRouter = router({
         success: true,
       } as const;
     }),
+    
+    requestPasswordReset: publicProcedure
+      .input(z.object({
+        email: z.string().email(),
+      }))
+      .mutation(async ({ input }) => {
+        const { createPasswordResetToken } = await import("./services/passwordReset");
+        return await createPasswordResetToken(input.email);
+      }),
+    
+    verifyResetToken: publicProcedure
+      .input(z.object({
+        token: z.string(),
+      }))
+      .query(async ({ input }) => {
+        const { verifyResetToken } = await import("./services/passwordReset");
+        return await verifyResetToken(input.token);
+      }),
+    
+    resetPassword: publicProcedure
+      .input(z.object({
+        token: z.string(),
+        newPassword: z.string().min(8),
+      }))
+      .mutation(async ({ input }) => {
+        const { verifyResetToken, markTokenAsUsed } = await import("./services/passwordReset");
+        const { hashPassword, validatePasswordStrength } = await import("./_core/password");
+        const { getDb } = await import("./db");
+        const { users } = await import("../drizzle/schema");
+        const { eq } = await import("drizzle-orm");
+        
+        // Validate password strength
+        const passwordValidation = validatePasswordStrength(input.newPassword);
+        if (!passwordValidation.isValid) {
+          throw new Error(passwordValidation.error);
+        }
+        
+        // Verify token
+        const tokenVerification = await verifyResetToken(input.token);
+        if (!tokenVerification.valid || !tokenVerification.userId) {
+          throw new Error("Invalid or expired reset token");
+        }
+        
+        // Hash new password
+        const passwordHash = await hashPassword(input.newPassword);
+        
+        // Update user password
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
+        
+        await db.update(users)
+          .set({ passwordHash })
+          .where(eq(users.id, tokenVerification.userId));
+        
+        // Mark token as used
+        await markTokenAsUsed(input.token);
+        
+        return {
+          success: true,
+          message: "Password reset successfully",
+        };
+      }),
+    
+    verifyEmail: publicProcedure
+      .input(z.object({
+        token: z.string(),
+      }))
+      .mutation(async ({ input }) => {
+        const { verifyEmailToken, markEmailAsVerified } = await import("./services/emailVerification");
+        
+        // Verify token
+        const tokenVerification = await verifyEmailToken(input.token);
+        if (!tokenVerification.valid || !tokenVerification.userId) {
+          throw new Error("Invalid or expired verification token");
+        }
+        
+        // Mark email as verified
+        await markEmailAsVerified(input.token, tokenVerification.userId);
+        
+        return {
+          success: true,
+          message: "Email verified successfully",
+        };
+      }),
+    
+    resendVerification: protectedProcedure
+      .mutation(async ({ ctx }) => {
+        const { resendVerificationEmail } = await import("./services/emailVerification");
+        return await resendVerificationEmail(ctx.user.id);
+      }),
+    
+    checkEmailVerification: protectedProcedure
+      .query(async ({ ctx }) => {
+        const { isEmailVerified } = await import("./services/emailVerification");
+        const verified = await isEmailVerified(ctx.user.id);
+        return { verified };
+      }),
   }),
   
   // Account management
   account: router({
     getProfile: protectedProcedure.query(async ({ ctx }) => {
-      const { getUserByOpenId } = await import("./db");
-      return await getUserByOpenId(ctx.user.openId);
+      // User is already loaded in context
+      return ctx.user;
     }),
     
     updateProfile: protectedProcedure
@@ -47,7 +287,7 @@ export const appRouter = router({
         
         await db.update(users)
           .set(input)
-          .where(eq(users.openId, ctx.user.openId));
+          .where(eq(users.id, ctx.user.id));
         
         return { success: true };
       }),
@@ -72,7 +312,7 @@ export const appRouter = router({
         
         await db.update(users)
           .set(input)
-          .where(eq(users.openId, ctx.user.openId));
+          .where(eq(users.id, ctx.user.id));
         
         return { success: true };
       }),
@@ -187,11 +427,53 @@ export const appRouter = router({
         
         const scoringResult = calculateLeadScore(tempLead, 0, 0);
         
-        return await createLead({
+        const result = await createLead({
           ...input,
           userId: ctx.user.id,
           score: scoringResult.score,
         });
+        
+        // Send welcome email if contact email is provided and welcome email automation is enabled
+        if (input.contactEmail && input.contactName) {
+          const { sendWelcomeEmail } = await import("./services/welcomeEmail");
+          const { getDb } = await import("./db");
+          const { leads } = await import("../drizzle/schema");
+          const { eq } = await import("drizzle-orm");
+          
+          // Check if user has welcome email automation enabled (default: enabled)
+          const shouldSendWelcome = ctx.user.emailNotifications !== 0; // Reuse emailNotifications setting
+          
+          if (shouldSendWelcome) {
+            try {
+              const emailResult = await sendWelcomeEmail({
+                to: input.contactEmail,
+                leadName: input.contactName,
+                leadCompany: input.companyName,
+              });
+              
+              if (emailResult.success) {
+                // Mark welcome email as sent
+                const db = await getDb();
+                if (db) {
+                  const insertId = (result as any).insertId;
+                  await db.update(leads)
+                    .set({ welcomeEmailSent: 1 })
+                    .where(eq(leads.id, insertId));
+                  
+                  // Schedule follow-up email sequence
+                  const { scheduleFollowUpEmails } = await import("./services/emailSequenceScheduler");
+                  await scheduleFollowUpEmails(insertId);
+                }
+                console.log(`[Welcome Email] Sent to ${input.contactEmail}`);
+              }
+            } catch (error) {
+              console.error("[Welcome Email] Failed to send:", error);
+              // Don't fail the lead creation if email fails
+            }
+          }
+        }
+        
+        return result;
       }),
     
     get: protectedProcedure
@@ -544,6 +826,13 @@ Return exactly 5 leads in valid JSON format as an array of objects.`;
         notes: z.string().optional(),
       }))
       .mutation(async ({ ctx, input }) => {
+        // Check if test mode is enabled
+        const useTestData = ctx.user.useRealData !== 1;
+        
+        if (useTestData) {
+          throw new Error("Cannot create conversations in test mode. Toggle off 'Test Data' to create real conversations.");
+        }
+        
         const { createConversation } = await import("./db");
         return await createConversation({
           ...input,
@@ -1117,7 +1406,7 @@ Be professional, empathetic, and focused on building trust.`;
       .input(z.object({
         name: z.string(),
         description: z.string().optional(),
-        triggerType: z.enum(["manual", "status_change", "time_based"]),
+        triggerType: z.enum(["manual", "status_change", "time_based", "signup"]),
         triggerCondition: z.string().optional(),
       }))
       .mutation(async ({ ctx, input }) => {
@@ -1212,6 +1501,56 @@ Be professional, empathetic, and focused on building trust.`;
       .query(async ({ input }) => {
         const { getSequenceEnrollments } = await import("./db");
         return await getSequenceEnrollments(input.sequenceId);
+      }),
+
+    getById: protectedProcedure
+      .input(z.object({ sequenceId: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const { getDb } = await import("./db");
+        const { emailSequences } = await import("../drizzle/schema");
+        const { eq, and } = await import("drizzle-orm");
+        
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
+        
+        const [sequence] = await db.select()
+          .from(emailSequences)
+          .where(and(
+            eq(emailSequences.id, input.sequenceId),
+            eq(emailSequences.userId, ctx.user.id)
+          ))
+          .limit(1);
+        
+        return sequence || null;
+      }),
+
+    update: protectedProcedure
+      .input(z.object({
+        sequenceId: z.number(),
+        name: z.string(),
+        description: z.string().optional(),
+        triggerType: z.enum(["manual", "status_change", "time_based", "signup"]),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const { getDb } = await import("./db");
+        const { emailSequences } = await import("../drizzle/schema");
+        const { eq, and } = await import("drizzle-orm");
+        
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
+        
+        await db.update(emailSequences)
+          .set({
+            name: input.name,
+            description: input.description || null,
+            triggerType: input.triggerType,
+          })
+          .where(and(
+            eq(emailSequences.id, input.sequenceId),
+            eq(emailSequences.userId, ctx.user.id)
+          ));
+        
+        return { success: true };
       }),
 
     toggleActive: protectedProcedure
@@ -1532,5 +1871,204 @@ Be professional, empathetic, and focused on building trust.`;
   
   // Billing
   billing: billingRouter,
+  
+  // Apollo Usage Monitoring
+  apollo: router({
+    getUsageSummary: protectedProcedure.query(async ({ ctx }) => {
+      const { getUsageSummary } = await import('./services/apolloUsageTracker');
+      return await getUsageSummary(ctx.user.id);
+    }),
+    
+    getUsageStats: protectedProcedure
+      .input(z.object({
+        startDate: z.string().optional(),
+        endDate: z.string().optional(),
+      }))
+      .query(async ({ ctx, input }) => {
+        const { getUserUsageStats } = await import('./services/apolloUsageTracker');
+        const start = input.startDate ? new Date(input.startDate) : undefined;
+        const end = input.endDate ? new Date(input.endDate) : undefined;
+        return await getUserUsageStats(ctx.user.id, start, end);
+      }),
+  }),
+  
+  // Feedback System
+  feedback: router({
+    submit: protectedProcedure
+      .input(z.object({
+        type: z.enum(["bug", "enhancement"]),
+        title: z.string().min(1).max(255),
+        description: z.string().min(1),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        const { createFeedback } = await import("./db");
+        const { notifyOwner } = await import("./_core/notification");
+        
+        await createFeedback({
+          userId: ctx.user.id,
+          type: input.type,
+          title: input.title,
+          description: input.description,
+        });
+        
+        // Send email notification to admin
+        const feedbackType = input.type === "bug" ? "Bug Report" : "Enhancement Idea";
+        await notifyOwner({
+          title: `New ${feedbackType} Submitted`,
+          content: `**From:** ${ctx.user.name || ctx.user.email}\n\n**Title:** ${input.title}\n\n**Description:**\n${input.description}\n\nView all feedback at: /admin/feedback`,
+        });
+        
+        return { success: true, status: "submitted" };
+      }),
+    
+    list: protectedProcedure.query(async ({ ctx }) => {
+      const { getUserFeedback } = await import("./db");
+      return await getUserFeedback(ctx.user.id);
+    }),
+    
+    // Admin-only endpoints
+    adminList: protectedProcedure.query(async ({ ctx }) => {
+      if (ctx.user.role !== "admin") {
+        throw new Error("Unauthorized");
+      }
+      const { getAllFeedback } = await import("./db");
+      return await getAllFeedback();
+    }),
+    
+    unreadCount: protectedProcedure.query(async ({ ctx }) => {
+      if (ctx.user.role !== "admin") {
+        return 0;
+      }
+      const { getUnreadFeedbackCount } = await import("./db");
+      return await getUnreadFeedbackCount();
+    }),
+    
+    markAsRead: protectedProcedure
+      .input(z.object({ feedbackId: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { markFeedbackAsRead } = await import("./db");
+        await markFeedbackAsRead(input.feedbackId);
+        return { success: true };
+      }),
+    
+    updateStatus: protectedProcedure
+      .input(z.object({
+        feedbackId: z.number(),
+        status: z.enum(["submitted", "in_review", "planned", "in_progress", "completed", "rejected"]),
+        adminResponse: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { updateFeedback } = await import("./db");
+        await updateFeedback(input.feedbackId, {
+          status: input.status,
+          adminResponse: input.adminResponse,
+          readByAdmin: 1,
+        });
+        return { success: true };
+      }),
+    
+    delete: protectedProcedure
+      .input(z.object({ feedbackId: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { deleteFeedback } = await import("./db");
+        await deleteFeedback(input.feedbackId);
+        return { success: true };
+      }),
+  }),
+  
+  announcements: router({
+    getActive: publicProcedure.query(async () => {
+      const { getActiveAnnouncements } = await import("./announcementDb");
+      return getActiveAnnouncements();
+    }),
+    
+    getAll: protectedProcedure.query(async ({ ctx }) => {
+      if (ctx.user.role !== "admin") {
+        throw new Error("Unauthorized");
+      }
+      const { getAllAnnouncements } = await import("./announcementDb");
+      return getAllAnnouncements();
+    }),
+    
+    create: protectedProcedure
+      .input(z.object({
+        title: z.string(),
+        message: z.string(),
+        type: z.enum(["info", "warning", "success", "promotion"]),
+        startDate: z.string().optional(),
+        endDate: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { createAnnouncement } = await import("./announcementDb");
+        await createAnnouncement({
+          ...input,
+          startDate: input.startDate ? new Date(input.startDate) : null,
+          endDate: input.endDate ? new Date(input.endDate) : null,
+          createdBy: ctx.user.id,
+          isActive: 1,
+        });
+        return { success: true };
+      }),
+    
+    update: protectedProcedure
+      .input(z.object({
+        id: z.number(),
+        title: z.string().optional(),
+        message: z.string().optional(),
+        type: z.enum(["info", "warning", "success", "promotion"]).optional(),
+        startDate: z.string().optional(),
+        endDate: z.string().optional(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { updateAnnouncement } = await import("./announcementDb");
+        const { id, ...data } = input;
+        await updateAnnouncement(id, {
+          ...data,
+          startDate: data.startDate ? new Date(data.startDate) : undefined,
+          endDate: data.endDate ? new Date(data.endDate) : undefined,
+        });
+        return { success: true };
+      }),
+    
+    toggleStatus: protectedProcedure
+      .input(z.object({
+        id: z.number(),
+        isActive: z.number(),
+      }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { toggleAnnouncementStatus } = await import("./announcementDb");
+        await toggleAnnouncementStatus(input.id, input.isActive);
+        return { success: true };
+      }),
+    
+    delete: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.user.role !== "admin") {
+          throw new Error("Unauthorized");
+        }
+        const { deleteAnnouncement } = await import("./announcementDb");
+        await deleteAnnouncement(input.id);
+        return { success: true };
+      }),
+  }),
 });
 export type AppRouter = typeof appRouter;

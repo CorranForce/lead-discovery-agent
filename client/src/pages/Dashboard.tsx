@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Loader2, Building2, MessageSquare, Mail, Plus, TrendingUp, Users, ArrowRight, FlaskConical, Database } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { toast } from "sonner";
 
 export default function Dashboard() {
@@ -14,6 +14,7 @@ export default function Dashboard() {
   const { data: conversations, isLoading: loadingConversations } = trpc.conversations.list.useQuery();
   const { data: profile } = trpc.account.getProfile.useQuery();
   const utils = trpc.useUtils();
+  const [, setLocation] = useLocation();
 
   const isTestMode = profile?.useRealData !== 1;
 
@@ -78,29 +79,31 @@ export default function Dashboard() {
           </p>
         </div>
 
-        {/* Test Data Toggle */}
-        <div className="flex items-center gap-3 p-3 rounded-lg border bg-card">
-          <div className="flex items-center gap-2">
-            {isTestMode ? (
-              <FlaskConical className="h-4 w-4 text-amber-500" />
-            ) : (
-              <Database className="h-4 w-4 text-green-500" />
-            )}
-            <Label htmlFor="test-mode" className="text-sm font-medium cursor-pointer">
-              {isTestMode ? "Test Data" : "Live Data"}
-            </Label>
+        {/* Test Data Toggle - Admin Only */}
+        {profile?.role === 'admin' && (
+          <div className="flex items-center gap-3 p-3 rounded-lg border bg-card">
+            <div className="flex items-center gap-2">
+              {isTestMode ? (
+                <FlaskConical className="h-4 w-4 text-amber-500" />
+              ) : (
+                <Database className="h-4 w-4 text-green-500" />
+              )}
+              <Label htmlFor="test-mode" className="text-sm font-medium cursor-pointer">
+                {isTestMode ? "Test Data" : "Live Data"}
+              </Label>
+            </div>
+            <Switch
+              id="test-mode"
+              checked={isTestMode}
+              onCheckedChange={handleToggleTestMode}
+              disabled={updatePreferencesMutation.isPending}
+            />
           </div>
-          <Switch
-            id="test-mode"
-            checked={isTestMode}
-            onCheckedChange={handleToggleTestMode}
-            disabled={updatePreferencesMutation.isPending}
-          />
-        </div>
+        )}
       </div>
 
-      {/* Test Mode Banner */}
-      {isTestMode && (
+      {/* Test Mode Banner - Admin Only */}
+      {profile?.role === 'admin' && isTestMode && (
         <div className="flex items-center gap-3 p-4 rounded-lg border border-amber-500/30 bg-amber-500/10">
           <FlaskConical className="h-5 w-5 text-amber-500 shrink-0" />
           <div className="flex-1">
@@ -114,18 +117,18 @@ export default function Dashboard() {
 
       {/* Quick Actions */}
       <div className="flex flex-wrap gap-3">
-        <Link href="/discover">
-          <Button>
+        <Button asChild>
+          <Link href="/discover">
             <Plus className="h-4 w-4 mr-2" />
             Discover Leads
-          </Button>
-        </Link>
-        <Link href="/conversations">
-          <Button variant="outline">
+          </Link>
+        </Button>
+        <Button variant="outline" asChild>
+          <Link href="/conversations">
             <MessageSquare className="h-4 w-4 mr-2" />
             New Conversation
-          </Button>
-        </Link>
+          </Link>
+        </Button>
       </div>
 
       {/* Statistics Cards */}
@@ -222,12 +225,12 @@ export default function Dashboard() {
                 <CardTitle>Recent Leads</CardTitle>
                 <CardDescription>Your latest discovered leads</CardDescription>
               </div>
-              <Link href="/leads">
-                <Button variant="ghost" size="sm">
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/leads">
                   View All
                   <ArrowRight className="h-4 w-4 ml-1" />
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             </div>
           </CardHeader>
           <CardContent>
@@ -239,11 +242,11 @@ export default function Dashboard() {
               <div className="text-center py-8 text-muted-foreground">
                 <Building2 className="h-12 w-12 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No leads yet</p>
-                <Link href="/discover">
-                  <Button variant="link" size="sm" className="mt-2">
+                <Button variant="link" size="sm" className="mt-2" asChild>
+                  <Link href="/discover">
                     Start discovering leads
-                  </Button>
-                </Link>
+                  </Link>
+                </Button>
               </div>
             ) : (
               <div className="space-y-3">
@@ -276,12 +279,12 @@ export default function Dashboard() {
                 <CardTitle>Active Conversations</CardTitle>
                 <CardDescription>Ongoing sales discussions</CardDescription>
               </div>
-              <Link href="/conversations">
-                <Button variant="ghost" size="sm">
+              <Button variant="ghost" size="sm" asChild>
+                <Link href="/conversations">
                   View All
                   <ArrowRight className="h-4 w-4 ml-1" />
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             </div>
           </CardHeader>
           <CardContent>
@@ -293,26 +296,28 @@ export default function Dashboard() {
               <div className="text-center py-8 text-muted-foreground">
                 <MessageSquare className="h-12 w-12 mx-auto mb-2 opacity-50" />
                 <p className="text-sm">No active conversations</p>
-                <Link href="/conversations">
-                  <Button variant="link" size="sm" className="mt-2">
+                <Button variant="link" size="sm" className="mt-2" asChild>
+                  <Link href="/conversations">
                     Start a conversation
-                  </Button>
-                </Link>
+                  </Link>
+                </Button>
               </div>
             ) : (
               <div className="space-y-3">
                 {activeConversations.map((conversation) => (
-                  <Link key={conversation.id} href={`/conversation/${conversation.id}`}>
-                    <div className="flex items-center justify-between p-3 rounded-lg border hover:bg-accent/50 transition-colors cursor-pointer">
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium truncate">{conversation.title}</p>
-                        <p className="text-sm text-muted-foreground">
-                          Updated {new Date(conversation.updatedAt).toLocaleDateString()}
-                        </p>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                  <div 
+                    key={conversation.id}
+                    onClick={() => setLocation(`/conversation/${conversation.id}`)}
+                    className="flex items-center justify-between p-3 rounded-lg border hover:bg-accent/50 transition-colors cursor-pointer"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium truncate">{conversation.title}</p>
+                      <p className="text-sm text-muted-foreground">
+                        Updated {new Date(conversation.updatedAt).toLocaleDateString()}
+                      </p>
                     </div>
-                  </Link>
+                    <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                  </div>
                 ))}
               </div>
             )}
